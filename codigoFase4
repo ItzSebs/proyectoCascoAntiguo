@@ -1,0 +1,2009 @@
+VIVE EL CASCO - Código PHP completo
+Cada archivo empieza con su ruta dentro de la carpeta vive_el_casco/
+
+================================================================
+ARCHIVO: admin.php
+================================================================
+<?php
+// Panel administrativo: moderación (CU-11), usuarios (CU-12), categorías y lugares (CU-13), reportes y XML (CU-14)
+require_once 'includes/inicio.php';
+requiere_rol('admin');
+$yo = usuario_actual();
+
+$sql_eventos = "SELECT e.id, e.titulo, e.descripcion, e.fecha_inicio, e.estado, u.nombre AS organizador
+                FROM eventos e JOIN usuarios u ON u.id = e.organizador_id
+                WHERE e.estado = ? ORDER BY e.fecha_inicio";
+$stmt = $connect->prepare($sql_eventos);
+$estado = 'pendiente';
+$stmt->bind_param('s', $estado);
+$stmt->execute();
+$pendientes = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+$estado = 'activo';                       // misma sentencia preparada, otro valor
+$stmt->execute();
+$publicados = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+$stmt->close();
+
+$usuarios = $connect->query("SELECT id, nombre, correo, rol, estado FROM usuarios ORDER BY FIELD(estado,'pendiente','activo','suspendido'), nombre")->fetch_all(MYSQLI_ASSOC);
+$categorias = obtener_categorias($connect, false);
+$lugares = obtener_lugares($connect);
+
+// Reporte: cantidad de eventos por estado
+$reporte = $connect->query("SELECT estado, COUNT(*) AS total FROM eventos GROUP BY estado")->fetch_all(MYSQLI_ASSOC);
+$por_estado = array_column($reporte, 'total', 'estado');
+$total_usuarios = count($usuarios);
+$xml_existe = is_file('xml/eventos.xml');
+
+$titulo_pagina = 'Panel administrativo';
+require 'includes/header.php';
+?>
+<div class="layout">
+  <aside class="side">
+    <a class="btn secondary" href="#moderacion">Moderación</a>
+    <a class="btn secondary" href="#publicados">Publicados</a>
+    <a class="btn secondary" href="#usuarios">Usuarios</a>
+    <a class="btn secondary" href="#categorias">Categorías</a>
+    <a class="btn secondary" href="#lugares">Lugares</a>
+    <a class="btn secondary" href="#reportes">Reportes y XML</a>
+  </aside>
+  <div>
+    <h2>PANEL ADMINISTRATIVO</h2>
+    <div class="notice">Solicitudes pendientes de revisión: <strong><?= count($pendientes) ?></strong></div>
+
+    <!-- ===== MODERACIÓN (RF-32) ===== -->
+    <div class="panel scroll" id="moderacion">
+      <h3>EVENTOS POR MODERAR</h3>
+      <table>
+        <thead><tr><th>Evento</th><th>Organizador</th><th>Fecha</th><th>Acciones</th></tr></thead>
+        <tbody>
+        <?php foreach ($pendientes as $ev): ?>
+          <tr>
+            <td><a href="evento.php?id=<?= (int)$ev['id'] ?>"><?= e($ev['titulo']) ?></a><p class="muted"><?= e(mb_strimwidth($ev['descripcion'], 0, 90, '…')) ?></p></td>
+            <td><?= e($ev['organizador']) ?></td>
+            <td><?= e(fecha_larga($ev['fecha_inicio'])) ?></td>
+            <td>
+              <form class="inline" method="post" action="php_action/moderar.php" onsubmit="return confirm('¿Aprobar y publicar este evento?')">
+                <input type="hidden" name="id" value="<?= (int)$ev['id'] ?>"><input type="hidden" name="accion" value="aprobar">
+                <button class="btn good small">Aprobar</button>
+              </form>
+              <form class="inline" method="post" action="php_action/moderar.php" onsubmit="return confirm('¿Rechazar este evento?')">
+                <input type="hidden" name="id" value="<?= (int)$ev['id'] ?>"><input type="hidden" name="accion" value="rechazar">
+                <input name="motivo" placeholder="Motivo del rechazo" maxlength="255">
+                <button class="btn danger small">Rechazar</button>
+              </form>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        <?php if (!$pendientes) echo '<tr><td colspan="4">No hay eventos pendientes.</td></tr>'; ?>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel scroll" id="publicados">
+      <h3>EVENTOS PUBLICADOS</h3>
+      <table>
+        <thead><tr><th>Evento</th><th>Organizador</th><th>Fecha</th><th>Acción</th></tr></thead>
+        <tbody>
+        <?php foreach ($publicados as $ev): ?>
+          <tr>
+            <td><a href="evento.php?id=<?= (int)$ev['id'] ?>"><?= e($ev['titulo']) ?></a></td>
+            <td><?= e($ev['organizador']) ?></td>
+            <td><?= e(fecha_larga($ev['fecha_inicio'])) ?></td>
+            <td>
+              <form class="inline" method="post" action="php_action/moderar.php" onsubmit="return confirm('¿Despublicar este evento?')">
+                <input type="hidden" name="id" value="<?= (int)$ev['id'] ?>"><input type="hidden" name="accion" value="despublicar">
+                <button class="btn danger small">Despublicar</button>
+              </form>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        <?php if (!$publicados) echo '<tr><td colspan="4">No hay eventos publicados.</td></tr>'; ?>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- ===== USUARIOS (RF-01) ===== -->
+    <div class="panel scroll" id="usuarios">
+      <h3>USUARIOS</h3>
+      <table>
+        <thead><tr><th>Nombre</th><th>Correo</th><th>Rol y estado</th></tr></thead>
+        <tbody>
+        <?php foreach ($usuarios as $us): ?>
+          <tr>
+            <td><?= e($us['nombre']) ?></td>
+            <td><?= e($us['correo']) ?></td>
+            <td>
+              <?php if ($us['id'] == $yo['id']): ?>
+                Administrador (tu cuenta)
+              <?php else: ?>
+                <form class="inline" method="post" action="php_action/usuario_actualizar.php">
+                  <input type="hidden" name="id" value="<?= (int)$us['id'] ?>">
+                  <select name="rol">
+                    <?php foreach (['usuario' => 'Usuario', 'organizador' => 'Organizador', 'admin' => 'Administrador'] as $r => $txt): ?>
+                      <option value="<?= $r ?>" <?= $us['rol'] === $r ? 'selected' : '' ?>><?= $txt ?></option>
+                    <?php endforeach; ?>
+                  </select>
+                  <select name="estado">
+                    <?php foreach (['activo' => 'Activo', 'pendiente' => 'Pendiente', 'suspendido' => 'Suspendido'] as $es => $txt): ?>
+                      <option value="<?= $es ?>" <?= $us['estado'] === $es ? 'selected' : '' ?>><?= $txt ?></option>
+                    <?php endforeach; ?>
+                  </select>
+                  <button class="btn secondary small">Guardar</button>
+                </form>
+              <?php endif; ?>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table>
+      <h3>Crear cuenta (por ejemplo, un comercio como organizador)</h3>
+      <form class="actions" method="post" action="php_action/usuario_crear.php">
+        <input name="nombre" required placeholder="Nombre" maxlength="100">
+        <input name="correo" type="email" required placeholder="Correo">
+        <input name="contrasena" type="password" required minlength="6" placeholder="Contraseña temporal">
+        <select name="rol"><option value="organizador">Organizador</option><option value="usuario">Usuario</option></select>
+        <button class="btn">Crear</button>
+      </form>
+    </div>
+
+    <!-- ===== CATEGORÍAS (RF-33) ===== -->
+    <div class="panel" id="categorias">
+      <h3>CATEGORÍAS</h3>
+      <?php foreach ($categorias as $c): ?>
+        <form class="inline" method="post" action="php_action/categoria_estado.php">
+          <input type="hidden" name="id" value="<?= (int)$c['id'] ?>">
+          <span class="tag" style="margin:4px;<?= $c['activa'] ? '' : 'opacity:.5' ?>"><?= e($c['nombre']) ?>
+            <button title="<?= $c['activa'] ? 'Desactivar' : 'Activar' ?>" style="background:none"><?= $c['activa'] ? '×' : '↺' ?></button></span>
+        </form>
+      <?php endforeach; ?>
+      <form class="actions" method="post" action="php_action/categoria_guardar.php">
+        <input name="nombre" required maxlength="60" placeholder="Nueva categoría">
+        <button class="btn">Agregar</button>
+      </form>
+    </div>
+
+    <!-- ===== LUGARES (RF-34) ===== -->
+    <div class="panel" id="lugares">
+      <h3>LUGARES</h3>
+      <?php foreach ($lugares as $l): ?>
+        <p>📍 <strong><?= e($l['nombre']) ?></strong> · <?= e($l['direccion']) ?> <span class="muted">(<?= e($l['latitud']) ?>, <?= e($l['longitud']) ?>)</span></p>
+      <?php endforeach; ?>
+      <form class="actions" method="post" action="php_action/lugar_guardar.php">
+        <input name="nombre" required maxlength="100" placeholder="Nombre del lugar">
+        <input name="direccion" maxlength="200" placeholder="Dirección / referencia">
+        <input name="latitud" required type="number" step="0.000001" placeholder="Latitud (ej. 8.9522)">
+        <input name="longitud" required type="number" step="0.000001" placeholder="Longitud (ej. -79.5348)">
+        <button class="btn">Agregar lugar</button>
+      </form>
+    </div>
+
+    <!-- ===== REPORTES y XML ===== -->
+    <div class="panel" id="reportes">
+      <h3>REPORTES</h3>
+      <div class="stats">
+        <div class="stat">Eventos activos<strong><?= (int)($por_estado['activo'] ?? 0) ?></strong></div>
+        <div class="stat">Pendientes<strong><?= (int)($por_estado['pendiente'] ?? 0) ?></strong></div>
+        <div class="stat">Usuarios<strong><?= $total_usuarios ?></strong></div>
+      </div>
+      <p>Finalizados: <?= (int)($por_estado['finalizado'] ?? 0) ?> · Cancelados: <?= (int)($por_estado['cancelado'] ?? 0) ?> · Rechazados: <?= (int)($por_estado['rechazado'] ?? 0) ?></p>
+      <h3>Agenda en XML</h3>
+      <p>Genera <code>xml/eventos.xml</code> con los eventos activos (DOMDocument) para compartirlos con otros sitios.</p>
+      <div class="actions">
+        <form method="post" action="php_action/exportar_xml.php"><button class="btn">Generar XML de eventos</button></form>
+        <?php if ($xml_existe): ?>
+          <a class="btn secondary" href="xml/eventos.xml" target="_blank">Ver archivo XML</a>
+          <a class="btn secondary" href="eventos_xml.php">Leer XML (SimpleXML)</a>
+        <?php endif; ?>
+      </div>
+    </div>
+  </div>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: calendario.php
+================================================================
+<?php
+// Calendario (RF-25 a RF-28): vista mensual o semanal, días con eventos resaltados
+require_once 'includes/inicio.php';
+
+$vista = ($_GET['vista'] ?? 'mes') === 'semana' ? 'semana' : 'mes';
+
+// Mes que se muestra (?mes=2026-12). Si no viene o es inválido, el mes actual.
+$mes = DateTime::createFromFormat('Y-m-d', ($_GET['mes'] ?? '') . '-01') ?: new DateTime('first day of this month');
+$mes->setTime(0, 0);
+$inicio_mes = $mes->format('Y-m-01');
+$fin_mes    = $mes->format('Y-m-t');          // t = último día del mes
+
+// Semana que se muestra (?semana=2026-12-07, se ajusta al lunes)
+$semana = DateTime::createFromFormat('Y-m-d', $_GET['semana'] ?? '') ?: new DateTime();
+$semana->modify('monday this week')->setTime(0, 0);
+$fin_semana = (clone $semana)->modify('+6 days');
+
+$desde = $vista === 'mes' ? $inicio_mes : $semana->format('Y-m-d');
+$hasta = $vista === 'mes' ? $fin_mes    : $fin_semana->format('Y-m-d');
+$eventos = buscar_eventos($connect, ['desde' => $desde, 'hasta' => $hasta]);
+
+// Arreglo dia => lista de eventos (un evento de varios días aparece en cada día)
+$por_dia = [];
+foreach ($eventos as $ev) {
+    $d = new DateTime(max($ev['fecha_inicio'], $desde));
+    $fin = new DateTime(min($ev['fecha_fin'], $hasta));
+    while ($d <= $fin) {
+        $por_dia[$d->format('Y-m-d')][] = $ev;
+        $d->modify('+1 day');
+    }
+}
+
+// Día elegido (RF-26). Solo se acepta si tiene formato AAAA-MM-DD.
+$dia_sel = $_GET['dia'] ?? null;
+$d_ok = $dia_sel ? DateTime::createFromFormat('Y-m-d', $dia_sel) : false;
+if (!$d_ok || $d_ok->format('Y-m-d') !== $dia_sel) $dia_sel = null;
+if ($dia_sel && !isset($por_dia[$dia_sel])) $por_dia[$dia_sel] = [];
+
+$meses = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+$nombre_mes = $meses[(int)$mes->format('n') - 1] . ' ' . $mes->format('Y');
+$mes_ant = (clone $mes)->modify('-1 month')->format('Y-m');
+$mes_sig = (clone $mes)->modify('+1 month')->format('Y-m');
+$sem_ant = (clone $semana)->modify('-7 days')->format('Y-m-d');
+$sem_sig = (clone $semana)->modify('+7 days')->format('Y-m-d');
+
+$titulo_pagina = t('calendario');
+$pagina_activa = 'calendario';
+require 'includes/header.php';
+?>
+<div class="toolbar">
+  <h2>CALENDARIO DE EVENTOS</h2>
+  <div>
+    Vista:
+    <a class="btn <?= $vista === 'mes' ? '' : 'secondary' ?> small" href="calendario.php?vista=mes&mes=<?= $mes->format('Y-m') ?>">Mes</a>
+    <a class="btn <?= $vista === 'semana' ? '' : 'secondary' ?> small" href="calendario.php?vista=semana">Semana</a>
+  </div>
+</div>
+
+<?php if ($vista === 'mes'): ?>
+  <div class="toolbar">
+    <a class="btn secondary" href="calendario.php?mes=<?= $mes_ant ?>">←</a>
+    <strong style="text-transform:capitalize"><?= e($nombre_mes) ?></strong>
+    <a class="btn secondary" href="calendario.php?mes=<?= $mes_sig ?>">→</a>
+  </div>
+  <p>Selecciona un día resaltado para consultar sus actividades.</p>
+  <div class="calendar">
+    <?php foreach (['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'] as $d) echo "<strong style='text-align:center'>$d</strong>"; ?>
+    <?php
+    $huecos = (int)$mes->format('N') - 1;        // N: 1 = lunes ... 7 = domingo
+    echo str_repeat('<span></span>', $huecos);
+    for ($i = 1; $i <= (int)$mes->format('t'); $i++) {
+        $fecha = $mes->format('Y-m-') . str_pad($i, 2, '0', STR_PAD_LEFT);
+        $n = count($por_dia[$fecha] ?? []);
+        echo '<a class="day ' . ($n ? 'has' : '') . '" href="calendario.php?mes=' . $mes->format('Y-m') . '&dia=' . $fecha . '#dia">'
+           . $i . ($n ? "<small>$n evento(s)</small>" : '') . '</a>';
+    }
+    ?>
+  </div>
+<?php else: ?>
+  <div class="toolbar">
+    <a class="btn secondary" href="calendario.php?vista=semana&semana=<?= $sem_ant ?>">←</a>
+    <strong>Semana del <?= e(fecha_larga($semana->format('Y-m-d'))) ?> al <?= e(fecha_larga($fin_semana->format('Y-m-d'))) ?></strong>
+    <a class="btn secondary" href="calendario.php?vista=semana&semana=<?= $sem_sig ?>">→</a>
+  </div>
+<?php endif; ?>
+
+<div id="dia" class="panel">
+  <?php if ($dia_sel): ?>
+    <h3>Eventos del <?= e(fecha_larga($dia_sel)) ?></h3>
+    <?php foreach ($por_dia[$dia_sel] as $ev) echo resultado_evento($ev); ?>
+    <?php if (!$por_dia[$dia_sel]) echo '<p>No hay eventos para este día.</p>'; ?>
+  <?php else: ?>
+    <h3><?= $vista === 'mes' ? 'Eventos del mes' : 'Eventos de la semana' ?></h3>
+    <?php foreach ($eventos as $ev) echo resultado_evento($ev); ?>
+    <?php if (!$eventos) echo '<p>No hay eventos en este periodo.</p>'; ?>
+  <?php endif; ?>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: evento.php
+================================================================
+<?php
+// Ficha detallada del evento (RF-17 a RF-24)
+require_once 'includes/inicio.php';
+
+$id = (int)($_GET['id'] ?? 0);
+$ev = obtener_evento($connect, $id);
+$u  = usuario_actual();
+
+// Público: solo eventos activos (RF-11). El dueño y el admin pueden ver cualquier estado
+// (así el admin revisa una solicitud pendiente antes de aprobarla).
+$puede_ver = $ev && ($ev['estado'] === 'activo'
+             || ($u && ($u['rol'] === 'admin' || (int)$ev['organizador_id'] === (int)$u['id'])));
+
+if (!$puede_ver) {
+    http_response_code(404);
+    $titulo_pagina = 'Evento no disponible';
+    require 'includes/header.php';
+    echo '<h2>Evento no disponible</h2><p>El evento no existe, fue cancelado o ya finalizó.</p>'
+       . '<a class="btn" href="eventos.php">Volver a eventos</a>';
+    require 'includes/footer.php';
+    exit;
+}
+
+$imagenes = imagenes_evento($connect, $id);
+
+// ¿Ya está en favoritos del usuario?
+$es_favorito = false;
+if ($u) {
+    $stmt = $connect->prepare("SELECT 1 FROM favoritos WHERE usuario_id = ? AND evento_id = ?");
+    $stmt->bind_param('ii', $u['id'], $id);
+    $stmt->execute();
+    $es_favorito = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+}
+
+// Enlace absoluto de esta página, para compartir (RF-23)
+$url = (isset($_SERVER['HTTPS']) ? 'https' : 'http') . '://' . $_SERVER['HTTP_HOST'] . $_SERVER['REQUEST_URI'];
+$lat = (float)$ev['latitud'];
+$lng = (float)$ev['longitud'];
+
+$titulo_pagina = $ev['titulo'];
+$pagina_activa = 'eventos';
+require 'includes/header.php';
+?>
+<a class="btn secondary" href="javascript:history.back()">← Volver a resultados</a>
+
+<?php if ($ev['estado'] !== 'activo'): ?>
+  <div class="notice" style="margin-top:14px">Vista previa · Estado actual: <?= etiqueta_estado($ev['estado']) ?>
+    <?= $ev['motivo_rechazo'] ? ' · Motivo: ' . e($ev['motivo_rechazo']) : '' ?></div>
+<?php endif; ?>
+
+<img class="detail-cover" style="margin-top:14px" src="<?= e(imagen_o_defecto($imagenes[0]['ruta'] ?? '')) ?>" alt="Imagen principal del evento">
+<h1><?= e($ev['titulo']) ?></h1>
+<p><?= e($ev['categoria']) ?> · Organiza: <?= e($ev['organizador']) ?></p>
+
+<div class="detail-cols">
+  <div class="panel warm">
+    <h3>Descripción del evento</h3>
+    <p><?= nl2br(e($ev['descripcion'])) ?></p>
+    <p><strong>Acceso:</strong> <?= e(precio_texto($ev)) ?>
+       · <?= $ev['requiere_inscripcion'] ? 'Requiere inscripción previa' : 'No requiere inscripción' ?></p>
+    <p><strong>Contacto:</strong> <a href="mailto:<?= e($ev['contacto']) ?>"><?= e($ev['contacto']) ?></a></p>
+    <?php if ($ev['organizador_desc']): ?><p class="muted"><?= e($ev['organizador_desc']) ?></p><?php endif; ?>
+  </div>
+  <div class="panel">
+    <h3>Fecha y horario</h3>
+    <p>📅 <?= e(rango_fechas($ev)) ?><br>🕒 <?= e(horario($ev)) ?></p>
+    <h3>Ubicación</h3>
+    <p>📍 <?= e($ev['lugar']) ?><br><span class="muted"><?= e($ev['direccion']) ?>, Casco Antiguo, Panamá</span></p>
+    <!-- Mapa integrado de OpenStreetMap centrado en las coordenadas del lugar (RF-21) -->
+    <iframe title="Mapa del lugar" style="width:100%;height:220px;border:1px solid var(--line);border-radius:6px" loading="lazy"
+      src="https://www.openstreetmap.org/export/embed.html?bbox=<?= $lng - 0.003 ?>%2C<?= $lat - 0.002 ?>%2C<?= $lng + 0.003 ?>%2C<?= $lat + 0.002 ?>&layer=mapnik&marker=<?= $lat ?>%2C<?= $lng ?>"></iframe>
+    <p><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=<?= $lat ?>,<?= $lng ?>">Cómo llegar ↗</a></p>
+  </div>
+</div>
+
+<?php if (count($imagenes) > 1): ?>
+  <h3>Galería del lugar</h3>
+  <div class="gallery">
+    <?php foreach ($imagenes as $img): ?><img src="<?= e($img['ruta']) ?>" alt="Foto del lugar del evento"><?php endforeach; ?>
+  </div>
+<?php endif; ?>
+
+<div class="actions">
+  <button class="btn" type="button" onclick="compartir()">Compartir enlace</button>
+  <a class="btn secondary" target="_blank" rel="noopener" href="https://wa.me/?text=<?= urlencode($ev['titulo'] . ' ' . $url) ?>">WhatsApp</a>
+  <a class="btn secondary" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=<?= urlencode($url) ?>">Facebook</a>
+  <?php if ($ev['estado'] === 'activo'): ?>
+    <!-- Guardar en favoritos: si no hay sesión, favorito.php manda al login y luego lo guarda -->
+    <form class="inline" method="post" action="php_action/favorito.php">
+      <input type="hidden" name="evento_id" value="<?= (int)$ev['id'] ?>">
+      <input type="hidden" name="accion" value="<?= $es_favorito ? 'quitar' : 'agregar' ?>">
+      <button class="btn secondary"><?= $es_favorito ? '♥ Quitar de favoritos' : '♡ Guardar evento' ?></button>
+    </form>
+  <?php endif; ?>
+</div>
+
+<script>
+// Comparte con el menú del teléfono si existe; si no, copia el enlace al portapapeles
+function compartir() {
+  const url = <?= json_encode($url) ?>;
+  if (navigator.share) { navigator.share({ title: <?= json_encode($ev['titulo']) ?>, url }); }
+  else if (navigator.clipboard) { navigator.clipboard.writeText(url).then(() => alert('Enlace copiado')); }
+  else { prompt('Copia el enlace', url); }
+}
+</script>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: evento_form.php
+================================================================
+<?php
+// Formulario para crear (CU-09) o editar (CU-10) un evento. Lo procesa php_action/evento_guardar.php
+require_once 'includes/inicio.php';
+requiere_rol('organizador');
+$u = usuario_actual();
+
+$id = (int)($_GET['id'] ?? 0);
+$ev = [];
+$imagenes = [];
+if ($id) {
+    $ev = obtener_evento($connect, $id);
+    // Solo el dueño puede editar su evento (RNF-11)
+    if (!$ev || (int)$ev['organizador_id'] !== $u['id']) {
+        flash('error', 'No puedes editar ese evento.');
+        redirigir('organizador.php');
+    }
+    $imagenes = imagenes_evento($connect, $id);
+}
+
+// Si hubo errores, se vuelve a mostrar lo que el usuario había escrito
+$err = $_SESSION['errores'] ?? [];
+$ev = array_merge($ev, $_SESSION['old'] ?? []);
+unset($_SESSION['errores'], $_SESSION['old']);
+
+$categorias = obtener_categorias($connect);
+$lugares = obtener_lugares($connect);
+$v = fn($campo, $def = '') => e($ev[$campo] ?? $def);           // valor actual de un campo
+$error = fn($campo) => isset($err[$campo]) ? '<span class="err">' . e($err[$campo]) . '</span>' : '';
+
+$titulo_pagina = $id ? 'Editar evento' : 'Crear evento';
+require 'includes/header.php';
+?>
+<h2><?= $id ? 'EDITAR EVENTO' : 'CREAR EVENTO' ?></h2>
+<div class="notice">Al guardar, el evento queda <strong>Pendiente de aprobación</strong> hasta que el administrador lo revise.</div>
+<?php if ($err): ?><div class="flash error" style="margin-top:12px">Corrige los campos marcados.</div><?php endif; ?>
+
+<!-- enctype multipart/form-data es necesario para poder subir imágenes -->
+<form class="panel" method="post" action="php_action/evento_guardar.php" enctype="multipart/form-data">
+  <input type="hidden" name="id" value="<?= $id ?>">
+
+  <h3>Datos generales</h3>
+  <div class="formgrid">
+    <label class="field wide">Título * <input name="titulo" required maxlength="150" value="<?= $v('titulo') ?>"><?= $error('titulo') ?></label>
+    <label class="field wide">Descripción * <textarea name="descripcion" required><?= $v('descripcion') ?></textarea><?= $error('descripcion') ?></label>
+    <label class="field">Categoría *
+      <select name="categoria_id" required><?= opciones($categorias, $ev['categoria_id'] ?? '', 'Seleccionar') ?></select><?= $error('categoria_id') ?>
+    </label>
+    <label class="field">Contacto (correo) * <input name="contacto" type="email" required value="<?= $v('contacto', $u['correo']) ?>"><?= $error('contacto') ?></label>
+  </div>
+
+  <h3>Programación</h3>
+  <div class="formgrid">
+    <label class="field">Fecha de inicio * <input type="date" name="fecha_inicio" required value="<?= $v('fecha_inicio') ?>"><?= $error('fecha_inicio') ?></label>
+    <label class="field">Fecha de fin (igual a inicio si dura un día) <input type="date" name="fecha_fin" value="<?= $v('fecha_fin') ?>"><?= $error('fecha_fin') ?></label>
+    <label class="field">Hora de inicio <input type="time" name="hora_inicio" value="<?= e(substr($ev['hora_inicio'] ?? '', 0, 5)) ?>"><?= $error('hora_inicio') ?></label>
+    <label class="field">Hora de fin <input type="time" name="hora_fin" value="<?= e(substr($ev['hora_fin'] ?? '', 0, 5)) ?>"><?= $error('hora_fin') ?></label>
+    <label><input type="checkbox" name="todo_el_dia" value="1" <?= !empty($ev['todo_el_dia']) ? 'checked' : '' ?>> Todo el día (sin horario)</label>
+  </div>
+
+  <h3>Acceso</h3>
+  <div class="formgrid">
+    <label class="field">Precio (USD, 0 = gratis) <input type="number" name="precio" min="0" step="0.01" value="<?= $v('precio', '0') ?>"><?= $error('precio') ?></label>
+    <label><input type="checkbox" name="requiere_inscripcion" value="1" <?= !empty($ev['requiere_inscripcion']) ? 'checked' : '' ?>> Requiere inscripción previa</label>
+  </div>
+
+  <h3>Ubicación e imágenes</h3>
+  <div class="formgrid">
+    <label class="field">Lugar dentro del Casco Antiguo *
+      <select name="lugar_id" required><?= opciones($lugares, $ev['lugar_id'] ?? '', 'Seleccionar') ?></select><?= $error('lugar_id') ?>
+    </label>
+    <label class="field">Imágenes del lugar (JPG, PNG o WEBP, máx. 2 MB c/u)
+      <input type="file" name="imagenes[]" accept="image/jpeg,image/png,image/webp" multiple><?= $error('imagenes') ?>
+    </label>
+  </div>
+  <?php if ($imagenes): ?>
+    <p>Imágenes actuales (marca las que quieras quitar):</p>
+    <div class="gallery">
+      <?php foreach ($imagenes as $img): ?>
+        <label><img src="<?= e($img['ruta']) ?>" alt=""><input type="checkbox" name="quitar_imagen[]" value="<?= (int)$img['id'] ?>"> Quitar</label>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+
+  <div class="actions">
+    <button class="btn">Enviar solicitud</button>
+    <a class="btn secondary" href="organizador.php">Volver</a>
+  </div>
+</form>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: eventos.php
+================================================================
+<?php
+// Explorar eventos (RF-15, RF-16, RF-29): filtros combinables por GET
+require_once 'includes/inicio.php';
+
+// Se leen los filtros de la URL. Si no vienen, quedan vacíos.
+$filtros = [
+    'q'         => trim($_GET['q'] ?? ''),
+    'categoria' => $_GET['categoria'] ?? '',
+    'fecha'     => $_GET['fecha'] ?? '',
+    'lugar'     => $_GET['lugar'] ?? '',
+    'acceso'    => $_GET['acceso'] ?? '',
+    'orden'     => $_GET['orden'] ?? 'fecha',
+];
+// La fecha debe tener formato AAAA-MM-DD; si no, se ignora (RNF-06)
+if ($filtros['fecha'] !== '' && !DateTime::createFromFormat('Y-m-d', $filtros['fecha'])) {
+    $filtros['fecha'] = '';
+}
+
+$eventos    = buscar_eventos($connect, $filtros);
+$categorias = obtener_categorias($connect);
+$lugares    = obtener_lugares($connect);
+
+$titulo_pagina = t('eventos');
+$pagina_activa = 'eventos';
+require 'includes/header.php';
+?>
+<h2>EXPLORAR EVENTOS</h2>
+<form method="get" action="eventos.php">
+  <label class="field">Buscar por nombre
+    <input name="q" placeholder="Buscar por nombre..." value="<?= e($filtros['q']) ?>">
+  </label>
+  <div class="filters">
+    <label class="field">Categoría
+      <select name="categoria"><?= opciones($categorias, $filtros['categoria'], 'Todas') ?></select>
+    </label>
+    <label class="field">Fecha
+      <input type="date" name="fecha" value="<?= e($filtros['fecha']) ?>">
+    </label>
+    <label class="field">Ubicación
+      <select name="lugar"><?= opciones($lugares, $filtros['lugar'], 'Todas') ?></select>
+    </label>
+    <label class="field">Acceso
+      <select name="acceso">
+        <option value="">Todos</option>
+        <option value="gratis" <?= $filtros['acceso'] === 'gratis' ? 'selected' : '' ?>>Gratis</option>
+        <option value="pago"   <?= $filtros['acceso'] === 'pago' ? 'selected' : '' ?>>De pago</option>
+      </select>
+    </label>
+  </div>
+  <div class="toolbar">
+    <strong>Resultados (<?= count($eventos) ?>)</strong>
+    <div>
+      <label>Ordenar por
+        <select name="orden">
+          <option value="fecha">Fecha</option>
+          <option value="nombre" <?= $filtros['orden'] === 'nombre' ? 'selected' : '' ?>>Nombre</option>
+        </select>
+      </label>
+      <button class="btn">Aplicar filtros</button>
+      <a class="btn secondary" href="eventos.php">Limpiar filtros</a>
+    </div>
+  </div>
+</form>
+
+<div>
+  <?php foreach ($eventos as $ev) echo resultado_evento($ev); ?>
+  <?php if (!$eventos) echo '<div class="panel">No se encontraron eventos con esos filtros.</div>'; ?>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: eventos_xml.php
+================================================================
+<?php
+// Lee xml/eventos.xml con SimpleXML y lo muestra como tabla (CU-14, tema XML y PHP)
+require_once 'includes/inicio.php';
+
+$ruta = 'xml/eventos.xml';
+$errores_xml = [];
+$xml = null;
+if (is_file($ruta)) {
+    libxml_use_internal_errors(true);              // capturar errores en vez de mostrarlos sueltos
+    $xml = simplexml_load_file($ruta);
+    if ($xml === false) {
+        foreach (libxml_get_errors() as $error) $errores_xml[] = $error->message;
+        libxml_clear_errors();
+    }
+}
+
+$titulo_pagina = 'Agenda en XML';
+require 'includes/header.php';
+?>
+<h2>AGENDA DE EVENTOS (XML)</h2>
+<p>Esta página lee el archivo <code>xml/eventos.xml</code> con <code>simplexml_load_file()</code>.
+   El administrador lo genera desde la base de datos con <code>DOMDocument</code>.</p>
+
+<?php if (!is_file($ruta)): ?>
+  <div class="notice">Todavía no se ha generado el XML. El administrador puede crearlo desde su panel (Reportes y XML).</div>
+<?php elseif ($xml === false): ?>
+  <div class="flash error">Error al leer el XML:<br><?= implode('<br>', array_map('e', $errores_xml)) ?></div>
+<?php else: ?>
+  <p>Generado: <?= e($xml['generado']) ?> · Eventos: <?= count($xml->evento) ?> · <a href="<?= $ruta ?>" target="_blank">Ver XML original</a></p>
+  <div class="panel scroll">
+    <table>
+      <thead><tr><th>Evento</th><th>Categoría</th><th>Fecha</th><th>Horario</th><th>Lugar</th><th>Precio</th></tr></thead>
+      <tbody>
+      <?php foreach ($xml->evento as $ev): // recorrer los hijos <evento> ?>
+        <tr>
+          <td><a href="evento.php?id=<?= (int)$ev['id'] ?>"><?= e($ev->titulo) ?></a><br><span class="muted"><?= e($ev->organizador) ?></span></td>
+          <td><?= e($ev['categoria']) ?></td>
+          <td><?= e($ev->fecha['inicio']) ?><?= (string)$ev->fecha['fin'] !== (string)$ev->fecha['inicio'] ? ' a ' . e($ev->fecha['fin']) : '' ?></td>
+          <td><?= e($ev->horario) ?></td>
+          <td><?= e($ev->lugar) ?></td>
+          <td><?= (float)$ev->precio > 0 ? '$' . e($ev->precio) : 'Gratis' ?></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
+<?php endif; ?>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: includes/auth.php
+================================================================
+<?php
+// =====================================================================
+// auth.php: sesión y control de acceso por rol (RNF-04, RNF-11)
+// Se incluye al inicio de TODAS las páginas, antes de cualquier HTML,
+// porque session_start() y header() deben ir antes de imprimir nada.
+// =====================================================================
+
+// Hora de Panamá (XAMPP trae otra zona por defecto y las fechas saldrían corridas)
+date_default_timezone_set('America/Panama');
+
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
+// Ruta a la raíz del proyecto: las páginas están en la raíz y las acciones en
+// php_action/, así que desde php_action hay que subir un nivel ("../").
+define('RAIZ', basename(dirname($_SERVER['SCRIPT_NAME'])) === 'php_action' ? '../' : '');
+
+// Escapa texto antes de imprimirlo en HTML (evita que alguien inyecte <script>)
+function e($texto) {
+    return htmlspecialchars((string)$texto, ENT_QUOTES, 'UTF-8');
+}
+
+function redirigir($pagina) {
+    header('Location: ' . RAIZ . $pagina);
+    exit;
+}
+
+// Mensaje que se muestra una sola vez en la siguiente página (se guarda en la sesión)
+function flash($tipo, $mensaje) {
+    $_SESSION['flash'] = ['tipo' => $tipo, 'msg' => $mensaje];
+}
+
+function usuario_actual() {
+    return $_SESSION['usuario'] ?? null;   // null si nadie inició sesión
+}
+
+function tiene_rol($rol) {
+    return isset($_SESSION['usuario']) && $_SESSION['usuario']['rol'] === $rol;
+}
+
+// Si no hay sesión, manda al login
+function requiere_login() {
+    if (!isset($_SESSION['usuario'])) {
+        flash('error', 'Inicia sesión para continuar.');
+        redirigir('login.php');
+    }
+}
+
+// Solo deja pasar a los roles indicados. Se valida en el SERVIDOR,
+// no basta con esconder botones en el HTML.
+function requiere_rol(...$roles) {
+    requiere_login();
+    if (!in_array($_SESSION['usuario']['rol'], $roles, true)) {
+        flash('error', 'Acceso restringido para tu tipo de cuenta.');
+        redirigir('perfil.php');
+    }
+}
+
+// Las acciones que cambian datos solo se aceptan por POST
+function requiere_post() {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        redirigir('index.php');
+    }
+}
+
+
+================================================================
+ARCHIVO: includes/footer.php
+================================================================
+</main>
+<div class="footer"><?= e(t('pie')) ?> · <a href="eventos_xml.php">Agenda en XML</a></div>
+</div>
+</body>
+</html>
+
+
+================================================================
+ARCHIVO: includes/funciones.php
+================================================================
+<?php
+// =====================================================================
+// funciones.php: consultas reutilizables (todas con sentencias preparadas)
+// y funciones para mostrar eventos. Requiere que exista $connect.
+// =====================================================================
+
+// RF-12: pasa a "finalizado" todo evento activo cuya fecha de fin ya pasó.
+// Se ejecuta cada vez que se carga una página pública, así siempre está al día.
+function actualizar_estados($connect) {
+    $connect->query("UPDATE eventos SET estado = 'finalizado'
+                     WHERE estado = 'activo' AND fecha_fin < CURDATE()");
+}
+
+// Búsqueda de eventos ACTIVOS con filtros opcionales (RF-11, RF-13, RF-15, RF-16, RF-29)
+// $f puede traer: q, categoria, lugar, fecha, acceso, desde, hasta, orden, limite
+function buscar_eventos($connect, $f = []) {
+    $sql = "SELECT e.*, c.nombre AS categoria, l.nombre AS lugar, l.latitud, l.longitud,
+                   (SELECT ruta FROM evento_imagenes i WHERE i.evento_id = e.id
+                    ORDER BY i.orden LIMIT 1) AS imagen
+            FROM eventos e
+            JOIN categorias c ON c.id = e.categoria_id
+            JOIN lugares l    ON l.id = e.lugar_id
+            WHERE e.estado = 'activo'";
+    $tipos = '';        // tipos para bind_param: s = texto, i = entero
+    $params = [];       // valores que reemplazan cada "?"
+
+    if (!empty($f['q'])) {                       // búsqueda por nombre o descripción
+        $sql .= " AND (e.titulo LIKE ? OR e.descripcion LIKE ?)";
+        $tipos .= 'ss';
+        $params[] = '%' . $f['q'] . '%';
+        $params[] = '%' . $f['q'] . '%';
+    }
+    if (!empty($f['categoria'])) {
+        $sql .= " AND e.categoria_id = ?";
+        $tipos .= 'i'; $params[] = (int)$f['categoria'];
+    }
+    if (!empty($f['lugar'])) {
+        $sql .= " AND e.lugar_id = ?";
+        $tipos .= 'i'; $params[] = (int)$f['lugar'];
+    }
+    if (!empty($f['fecha'])) {                   // eventos que ocurren ese día (aunque duren varios días)
+        $sql .= " AND ? BETWEEN e.fecha_inicio AND e.fecha_fin";
+        $tipos .= 's'; $params[] = $f['fecha'];
+    }
+    if (!empty($f['desde']) && !empty($f['hasta'])) {   // eventos que se cruzan con un rango (calendario)
+        $sql .= " AND e.fecha_inicio <= ? AND e.fecha_fin >= ?";
+        $tipos .= 'ss'; $params[] = $f['hasta']; $params[] = $f['desde'];
+    }
+    if (($f['acceso'] ?? '') === 'gratis') $sql .= " AND e.precio = 0";
+    if (($f['acceso'] ?? '') === 'pago')   $sql .= " AND e.precio > 0";
+
+    // El orden NO se pasa como parámetro: se elige de una lista fija (lista blanca)
+    $sql .= (($f['orden'] ?? '') === 'nombre') ? " ORDER BY e.titulo" : " ORDER BY e.fecha_inicio, e.hora_inicio";
+    if (!empty($f['limite'])) $sql .= " LIMIT " . (int)$f['limite'];
+
+    $stmt = $connect->prepare($sql);
+    if ($tipos !== '') {
+        $stmt->bind_param($tipos, ...$params);
+    }
+    $stmt->execute();
+    $eventos = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    return $eventos;
+}
+
+// Un evento por id, con su categoría, lugar y organizador (sin filtrar estado)
+function obtener_evento($connect, $id) {
+    $stmt = $connect->prepare("SELECT e.*, c.nombre AS categoria, l.nombre AS lugar, l.direccion,
+                                      l.latitud, l.longitud, u.nombre AS organizador, u.descripcion AS organizador_desc
+                               FROM eventos e
+                               JOIN categorias c ON c.id = e.categoria_id
+                               JOIN lugares l    ON l.id = e.lugar_id
+                               JOIN usuarios u   ON u.id = e.organizador_id
+                               WHERE e.id = ?");
+    $stmt->bind_param('i', $id);
+    $stmt->execute();
+    $evento = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return $evento;   // null si no existe
+}
+
+function imagenes_evento($connect, $evento_id) {
+    $stmt = $connect->prepare("SELECT id, ruta FROM evento_imagenes WHERE evento_id = ? ORDER BY orden, id");
+    $stmt->bind_param('i', $evento_id);
+    $stmt->execute();
+    $imgs = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    return $imgs;
+}
+
+function obtener_categorias($connect, $solo_activas = true) {
+    $sql = "SELECT * FROM categorias" . ($solo_activas ? " WHERE activa = 1" : "") . " ORDER BY nombre";
+    return $connect->query($sql)->fetch_all(MYSQLI_ASSOC);
+}
+
+function obtener_lugares($connect) {
+    return $connect->query("SELECT * FROM lugares ORDER BY nombre")->fetch_all(MYSQLI_ASSOC);
+}
+
+// ---------------- Formato para mostrar ----------------
+
+function fecha_larga($fecha) {
+    $meses = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto',
+              'septiembre','octubre','noviembre','diciembre'];
+    $d = new DateTime($fecha);
+    return $d->format('j') . ' de ' . $meses[(int)$d->format('n') - 1] . ' de ' . $d->format('Y');
+}
+
+// RF-19: una fecha o un rango de fechas
+function rango_fechas($ev) {
+    if ($ev['fecha_inicio'] === $ev['fecha_fin']) return fecha_larga($ev['fecha_inicio']);
+    return 'Del ' . fecha_larga($ev['fecha_inicio']) . ' al ' . fecha_larga($ev['fecha_fin']);
+}
+
+// RF-17, RF-18: horario o la leyenda "Todo el día"
+function horario($ev) {
+    if ($ev['todo_el_dia'] || empty($ev['hora_inicio'])) return t('todo_el_dia');
+    $txt = substr($ev['hora_inicio'], 0, 5);
+    if (!empty($ev['hora_fin'])) $txt .= ' – ' . substr($ev['hora_fin'], 0, 5);
+    return $txt;
+}
+
+function precio_texto($ev) {
+    return $ev['precio'] > 0 ? '$' . number_format($ev['precio'], 2) : t('entrada_libre');
+}
+
+function imagen_o_defecto($ruta) {
+    return $ruta ?: RAIZ . 'assets/img/evento.svg';
+}
+
+// Tarjeta de evento (RF-14): título, imagen, fecha, categoría y ubicación
+function tarjeta_evento($ev) {
+    return '<article class="card"><a href="evento.php?id=' . (int)$ev['id'] . '">'
+         . '<img src="' . e(imagen_o_defecto($ev['imagen'])) . '" alt="Imagen de ' . e($ev['titulo']) . '">'
+         . '<div class="body"><h3>' . e($ev['titulo']) . '</h3>'
+         . '<p>' . e(fecha_larga($ev['fecha_inicio'])) . ' · ' . e($ev['categoria']) . '</p>'
+         . '<p>📍 ' . e($ev['lugar']) . '</p>'
+         . '<p><span class="tag">' . e(precio_texto($ev)) . '</span></p>'
+         . '<span class="btn">' . e(t('ver_detalles')) . '</span></div></a></article>';
+}
+
+// Fila de resultado para listados
+function resultado_evento($ev) {
+    return '<a class="result" href="evento.php?id=' . (int)$ev['id'] . '">'
+         . '<img src="' . e(imagen_o_defecto($ev['imagen'])) . '" alt="">'
+         . '<div><h3>' . e($ev['titulo']) . '</h3>'
+         . '<p>' . e(rango_fechas($ev)) . ' · ' . e(horario($ev)) . ' · ' . e($ev['categoria']) . '</p>'
+         . '<p>📍 ' . e($ev['lugar']) . ' · ' . e(precio_texto($ev)) . '</p></div></a>';
+}
+
+function etiqueta_estado($estado) {
+    return '<span class="estado ' . e($estado) . '">' . e(ucfirst($estado)) . '</span>';
+}
+
+// Opciones de un <select>, marcando la elegida
+function opciones($filas, $seleccionado, $texto_vacio = null) {
+    $html = $texto_vacio !== null ? '<option value="">' . e($texto_vacio) . '</option>' : '';
+    foreach ($filas as $f) {
+        $sel = ((string)$f['id'] === (string)$seleccionado) ? ' selected' : '';
+        $html .= '<option value="' . (int)$f['id'] . '"' . $sel . '>' . e($f['nombre']) . '</option>';
+    }
+    return $html;
+}
+
+
+================================================================
+ARCHIVO: includes/header.php
+================================================================
+<?php
+// Encabezado común (RNF-12). Antes de incluirlo, la página define:
+//   $titulo_pagina  y  $pagina_activa ('inicio', 'eventos', 'calendario', 'mapa')
+$titulo_pagina = $titulo_pagina ?? 'Vive el Casco';
+$pagina_activa = $pagina_activa ?? '';
+$u = usuario_actual();
+$flash = $_SESSION['flash'] ?? null;
+unset($_SESSION['flash']);        // el mensaje se muestra una sola vez
+?>
+<!doctype html>
+<html lang="<?= e($idioma) ?>">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title><?= e($titulo_pagina) ?> · Vive el Casco</title>
+<link rel="stylesheet" href="assets/css/estilos.css">
+<?= $head_extra ?? '' ?>
+</head>
+<body>
+<div class="shell">
+<header>
+  <a href="index.php"><strong>VIVE EL CASCO</strong></a>
+  <button id="mobile" type="button" onclick="document.getElementById('nav').classList.toggle('open')">☰ Menú</button>
+  <nav id="nav">
+    <?php foreach (['inicio' => 'index.php', 'eventos' => 'eventos.php', 'calendario' => 'calendario.php', 'mapa' => 'mapa.php'] as $clave => $url): ?>
+      <a href="<?= $url ?>" class="<?= $pagina_activa === $clave ? 'on' : '' ?>"><?= e(t($clave)) ?></a>
+    <?php endforeach; ?>
+  </nav>
+  <div class="right">
+    <span class="lang">
+      <a href="php_action/idioma.php?lang=es" class="<?= $idioma === 'es' ? 'on' : '' ?>">ES</a> |
+      <a href="php_action/idioma.php?lang=en" class="<?= $idioma === 'en' ? 'on' : '' ?>">EN</a>
+    </span>
+    <?php if ($u): ?>
+      <a href="perfil.php"><?= e(t('mi_cuenta')) ?></a>
+      <a href="php_action/logout.php"><?= e(t('salir')) ?></a>
+    <?php else: ?>
+      <a href="login.php"><?= e(t('entrar')) ?></a>
+    <?php endif; ?>
+  </div>
+</header>
+<main class="content">
+<?php if ($flash): ?>
+  <div class="flash <?= e($flash['tipo']) ?>" role="status"><?= e($flash['msg']) ?></div>
+<?php endif; ?>
+
+
+================================================================
+ARCHIVO: includes/idioma.php
+================================================================
+<?php
+// =====================================================================
+// idioma.php: idioma de la interfaz guardado en una COOKIE (Unidad 5, RF-36)
+// La cookie "idioma" la crea php_action/idioma.php con setcookie().
+// Aquí solo se lee con $_COOKIE y se traduce la interfaz principal.
+// =====================================================================
+
+$idioma = (isset($_COOKIE['idioma']) && $_COOKIE['idioma'] === 'en') ? 'en' : 'es';
+
+$TEXTOS = [
+    'es' => [
+        'inicio' => 'Inicio', 'eventos' => 'Eventos', 'calendario' => 'Calendario', 'mapa' => 'Mapa',
+        'entrar' => 'Entrar', 'mi_cuenta' => 'Mi cuenta', 'salir' => 'Cerrar sesión',
+        'hero_titulo' => 'DESCUBRE QUÉ HACER EN EL CASCO ANTIGUO',
+        'hero_texto' => 'Cultura, música, gastronomía y experiencias en un solo lugar.',
+        'buscar' => 'Buscar', 'buscar_evento' => 'Buscar evento...', 'todas_categorias' => 'Todas las categorías',
+        'destacados' => 'EVENTOS DESTACADOS', 'por_categoria' => 'EXPLORA POR CATEGORÍA',
+        'ver_detalles' => 'Ver detalles', 'entrada_libre' => 'Entrada libre', 'todo_el_dia' => 'Todo el día',
+        'explorar_todos' => 'Explorar todos los eventos', 'ver_calendario' => 'Ver calendario', 'ver_mapa' => 'Ver mapa',
+        'pie' => 'Proyecto semestral · Gestión de Eventos y Actividades del Casco Antiguo',
+    ],
+    'en' => [
+        'inicio' => 'Home', 'eventos' => 'Events', 'calendario' => 'Calendar', 'mapa' => 'Map',
+        'entrar' => 'Sign in', 'mi_cuenta' => 'My account', 'salir' => 'Sign out',
+        'hero_titulo' => 'DISCOVER WHAT TO DO IN CASCO ANTIGUO',
+        'hero_texto' => 'Culture, music, food and experiences in one place.',
+        'buscar' => 'Search', 'buscar_evento' => 'Search events...', 'todas_categorias' => 'All categories',
+        'destacados' => 'FEATURED EVENTS', 'por_categoria' => 'BROWSE BY CATEGORY',
+        'ver_detalles' => 'See details', 'entrada_libre' => 'Free entry', 'todo_el_dia' => 'All day',
+        'explorar_todos' => 'Browse all events', 'ver_calendario' => 'View calendar', 'ver_mapa' => 'View map',
+        'pie' => 'Semester project · Events and Activities of Casco Antiguo',
+    ],
+];
+
+function t($clave) {
+    global $TEXTOS, $idioma;
+    return $TEXTOS[$idioma][$clave] ?? $TEXTOS['es'][$clave] ?? $clave;
+}
+
+
+================================================================
+ARCHIVO: includes/inicio.php
+================================================================
+<?php
+// Se incluye en la primera línea de cada página: sesión, conexión, idioma y funciones.
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/../php_action/db_connect.php';
+require_once __DIR__ . '/idioma.php';
+require_once __DIR__ . '/funciones.php';
+actualizar_estados($connect);   // RF-12
+
+
+================================================================
+ARCHIVO: index.php
+================================================================
+<?php
+// Página de inicio (RF-13, RF-30, RF-31): buscador, eventos destacados y categorías
+require_once 'includes/inicio.php';
+
+$destacados = buscar_eventos($connect, ['limite' => 3]);   // los 3 más próximos
+$categorias = obtener_categorias($connect);
+
+$titulo_pagina = t('inicio');
+$pagina_activa = 'inicio';
+require 'includes/header.php';
+?>
+<section class="hero">
+  <h1><?= e(t('hero_titulo')) ?></h1>
+  <p><?= e(t('hero_texto')) ?></p>
+  <!-- El buscador envía los filtros por GET a eventos.php -->
+  <form class="searchbar" action="eventos.php" method="get">
+    <input name="q" placeholder="<?= e(t('buscar_evento')) ?>" aria-label="Buscar evento">
+    <input name="fecha" type="date" aria-label="Fecha">
+    <select name="categoria" aria-label="Categoría"><?= opciones($categorias, '', t('todas_categorias')) ?></select>
+    <button><?= e(t('buscar')) ?></button>
+  </form>
+</section>
+
+<h2 class="section-title"><?= e(t('destacados')) ?></h2>
+<div class="cards">
+  <?php foreach ($destacados as $ev) echo tarjeta_evento($ev); ?>
+  <?php if (!$destacados) echo '<p>No hay eventos próximos.</p>'; ?>
+</div>
+<div class="actions">
+  <a class="btn" href="eventos.php"><?= e(t('explorar_todos')) ?></a>
+  <a class="btn secondary" href="calendario.php"><?= e(t('ver_calendario')) ?></a>
+  <a class="btn secondary" href="mapa.php"><?= e(t('ver_mapa')) ?></a>
+</div>
+
+<h2 class="section-title"><?= e(t('por_categoria')) ?></h2>
+<div class="actions">
+  <?php foreach ($categorias as $c): ?>
+    <a class="btn secondary" href="eventos.php?categoria=<?= (int)$c['id'] ?>"><?= e($c['nombre']) ?></a>
+  <?php endforeach; ?>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: login.php
+================================================================
+<?php
+// Iniciar sesión (CU-06). La cookie "recordar_correo" rellena el correo si el usuario la activó.
+require_once 'includes/inicio.php';
+if (usuario_actual()) redirigir('perfil.php');
+
+$correo_recordado = $_COOKIE['recordar_correo'] ?? '';
+$titulo_pagina = 'Iniciar sesión';
+require 'includes/header.php';
+?>
+<div class="auth panel">
+  <h2>Iniciar sesión</h2>
+  <form method="post" action="php_action/login.php">
+    <label class="field">Correo electrónico
+      <input name="correo" type="email" required value="<?= e($correo_recordado) ?>">
+    </label>
+    <label class="field">Contraseña
+      <input name="contrasena" type="password" required minlength="6">
+    </label>
+    <label><input type="checkbox" name="recordar" value="1" <?= $correo_recordado ? 'checked' : '' ?>> Recordar mi correo en este equipo</label>
+    <button class="btn">Entrar</button>
+  </form>
+  <div class="actions"><a href="registro.php">Crear cuenta</a><a href="recuperar.php">¿Olvidaste tu contraseña?</a></div>
+  <div class="notice">
+    <strong>Cuentas de prueba</strong> (contraseña <code>Demo123!</code>)
+    <p>admin@demo.test · organizador@demo.test · usuario@demo.test</p>
+  </div>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: mapa.php
+================================================================
+<?php
+// Mapa interactivo (escenario 5, RF-21): un marcador por evento activo con su resumen
+require_once 'includes/inicio.php';
+
+$eventos = buscar_eventos($connect);
+
+// Datos que necesita el mapa en JavaScript. Se arman en PHP y se pasan como JSON.
+$marcadores = [];
+foreach ($eventos as $ev) {
+    $marcadores[] = [
+        'lat'       => (float)$ev['latitud'],
+        'lng'       => (float)$ev['longitud'],
+        'titulo'    => $ev['titulo'],
+        'categoria' => $ev['categoria'],
+        'cuando'    => fecha_larga($ev['fecha_inicio']) . ' · ' . horario($ev),
+        'imagen'    => imagen_o_defecto($ev['imagen']),
+        'url'       => 'evento.php?id=' . (int)$ev['id'],
+    ];
+}
+
+// Leaflet (librería libre de mapas) se carga desde internet
+$head_extra = '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">';
+$titulo_pagina = t('mapa');
+$pagina_activa = 'mapa';
+require 'includes/header.php';
+?>
+<h2>MAPA DE EVENTOS</h2>
+<p>Toca un marcador para ver el resumen del evento y abrir su ficha.</p>
+<div class="mapcols">
+  <div id="leaflet" role="region" aria-label="Mapa del Casco Antiguo"></div>
+  <div class="panel">
+    <h3>Eventos y ubicaciones</h3>
+    <?php foreach ($eventos as $ev): ?>
+      <a class="maprow" style="display:block" href="evento.php?id=<?= (int)$ev['id'] ?>">
+        <strong><?= e($ev['titulo']) ?></strong><p>📍 <?= e($ev['lugar']) ?></p>
+        <small><?= e(fecha_larga($ev['fecha_inicio'])) ?></small>
+      </a>
+    <?php endforeach; ?>
+    <?php if (!$eventos) echo '<p>No hay eventos activos.</p>'; ?>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const marcadores = <?= json_encode($marcadores, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+const mapa = L.map('leaflet').setView([8.9520, -79.5348], 16);   // centro del Casco Antiguo
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap'
+}).addTo(mapa);
+
+// Escapa texto antes de meterlo en el popup
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+marcadores.forEach((m, i) => {
+  // Si hay varios eventos en la misma plaza, se separan un poco para que se vean todos
+  const desfase = marcadores.slice(0, i).filter(o => o.lat === m.lat && o.lng === m.lng).length * 0.00012;
+  L.marker([m.lat + desfase, m.lng + desfase]).addTo(mapa).bindPopup(
+    `<img src="${esc(m.imagen)}" alt="" style="width:180px;height:90px;object-fit:cover;border-radius:4px"><br>
+     <strong>${esc(m.titulo)}</strong><br>${esc(m.categoria)}<br>${esc(m.cuando)}<br>
+     <a href="${esc(m.url)}">Ver ficha del evento →</a>`);
+});
+</script>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: organizador.php
+================================================================
+<?php
+// Panel del organizador: resumen por estado y "Mis eventos" (CU-09, CU-10)
+require_once 'includes/inicio.php';
+requiere_rol('organizador');
+$u = usuario_actual();
+
+// Solo los eventos de ESTE organizador
+$stmt = $connect->prepare("SELECT e.id, e.titulo, e.fecha_inicio, e.estado, e.motivo_rechazo,
+                                  (SELECT COUNT(*) FROM favoritos f WHERE f.evento_id = e.id) AS favoritos
+                           FROM eventos e WHERE e.organizador_id = ? ORDER BY e.fecha_inicio DESC");
+$stmt->bind_param('i', $u['id']);
+$stmt->execute();
+$mios = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+$stmt->close();
+
+// Conteo por estado para las tarjetas de resumen (estadísticas básicas)
+$conteo = ['activo' => 0, 'pendiente' => 0, 'finalizado' => 0, 'cancelado' => 0, 'rechazado' => 0];
+$total_favs = 0;
+foreach ($mios as $ev) { $conteo[$ev['estado']]++; $total_favs += $ev['favoritos']; }
+
+$titulo_pagina = 'Panel del organizador';
+require 'includes/header.php';
+?>
+<div class="layout">
+  <aside class="side">
+    <a class="btn secondary" href="organizador.php">Resumen</a>
+    <a class="btn secondary" href="#mios">Mis eventos</a>
+    <a class="btn secondary" href="evento_form.php">Crear evento</a>
+    <a class="btn secondary" href="perfil.php">Perfil</a>
+  </aside>
+  <div>
+    <h2>PANEL DEL ORGANIZADOR</h2>
+    <div class="stats">
+      <div class="stat">Activos<strong><?= $conteo['activo'] ?></strong></div>
+      <div class="stat">Pendientes<strong><?= $conteo['pendiente'] ?></strong></div>
+      <div class="stat">Finalizados<strong><?= $conteo['finalizado'] ?></strong></div>
+    </div>
+    <p class="muted">Tus eventos han sido guardados en favoritos <?= $total_favs ?> vez/veces.</p>
+    <div class="actions"><a class="btn" href="evento_form.php">+ Crear evento</a></div>
+
+    <div class="panel scroll" id="mios">
+      <h3>MIS EVENTOS</h3>
+      <table>
+        <thead><tr><th>Evento</th><th>Fecha</th><th>Estado</th><th>Favoritos</th><th>Acciones</th></tr></thead>
+        <tbody>
+        <?php foreach ($mios as $ev): ?>
+          <tr>
+            <td><a href="evento.php?id=<?= (int)$ev['id'] ?>"><?= e($ev['titulo']) ?></a>
+                <?php if ($ev['motivo_rechazo']): ?><p class="muted">Motivo: <?= e($ev['motivo_rechazo']) ?></p><?php endif; ?></td>
+            <td><?= e(fecha_larga($ev['fecha_inicio'])) ?></td>
+            <td><?= etiqueta_estado($ev['estado']) ?></td>
+            <td><?= (int)$ev['favoritos'] ?></td>
+            <td>
+              <?php if (in_array($ev['estado'], ['activo', 'pendiente', 'rechazado'], true)): ?>
+                <a class="btn secondary small" href="evento_form.php?id=<?= (int)$ev['id'] ?>">Editar</a>
+              <?php endif; ?>
+              <?php if (in_array($ev['estado'], ['activo', 'pendiente'], true)): ?>
+                <form class="inline" method="post" action="php_action/evento_cancelar.php" onsubmit="return confirm('¿Cancelar este evento?')">
+                  <input type="hidden" name="id" value="<?= (int)$ev['id'] ?>">
+                  <button class="btn danger small">Cancelar</button>
+                </form>
+              <?php endif; ?>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        <?php if (!$mios) echo '<tr><td colspan="5">Todavía no has creado eventos.</td></tr>'; ?>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: perfil.php
+================================================================
+<?php
+// Mi perfil (CU-07) y mis favoritos (CU-08)
+require_once 'includes/inicio.php';
+requiere_login();
+$u = usuario_actual();
+
+$stmt = $connect->prepare("SELECT nombre, correo, rol, descripcion, telefono FROM usuarios WHERE id = ?");
+$stmt->bind_param('i', $u['id']);
+$stmt->execute();
+$datos = $stmt->get_result()->fetch_assoc();
+$stmt->close();
+
+// Favoritos activos del usuario
+$stmt = $connect->prepare("SELECT e.*, c.nombre AS categoria, l.nombre AS lugar,
+                                  (SELECT ruta FROM evento_imagenes i WHERE i.evento_id = e.id ORDER BY i.orden LIMIT 1) AS imagen
+                           FROM favoritos f
+                           JOIN eventos e    ON e.id = f.evento_id
+                           JOIN categorias c ON c.id = e.categoria_id
+                           JOIN lugares l    ON l.id = e.lugar_id
+                           WHERE f.usuario_id = ? AND e.estado = 'activo'
+                           ORDER BY e.fecha_inicio");
+$stmt->bind_param('i', $u['id']);
+$stmt->execute();
+$favoritos = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+$stmt->close();
+
+$roles = ['usuario' => 'Visitante registrado', 'organizador' => 'Organizador', 'admin' => 'Administrador'];
+$titulo_pagina = 'Mi perfil';
+require 'includes/header.php';
+?>
+<h2>MI PERFIL</h2>
+<div class="panel">
+  <p><strong>Correo:</strong> <?= e($datos['correo']) ?> · <strong>Rol:</strong> <?= e($roles[$datos['rol']]) ?></p>
+  <form method="post" action="php_action/perfil_guardar.php" class="formgrid">
+    <label class="field">Nombre
+      <input name="nombre" required maxlength="100" value="<?= e($datos['nombre']) ?>">
+    </label>
+    <label class="field">Teléfono de contacto
+      <input name="telefono" maxlength="30" value="<?= e($datos['telefono']) ?>">
+    </label>
+    <label class="field wide">Descripción (se muestra en la ficha de tus eventos si eres organizador)
+      <textarea name="descripcion" maxlength="500"><?= e($datos['descripcion']) ?></textarea>
+    </label>
+    <div class="actions wide">
+      <button class="btn">Guardar perfil</button>
+      <?php if ($u['rol'] === 'organizador'): ?><a class="btn secondary" href="organizador.php">Panel organizador</a><?php endif; ?>
+      <?php if ($u['rol'] === 'admin'): ?><a class="btn secondary" href="admin.php">Panel administrativo</a><?php endif; ?>
+      <a class="btn secondary" href="php_action/logout.php">Cerrar sesión</a>
+    </div>
+  </form>
+</div>
+
+<h2>FAVORITOS</h2>
+<div class="cards">
+  <?php foreach ($favoritos as $ev): ?>
+    <div>
+      <?= tarjeta_evento($ev) ?>
+      <form method="post" action="php_action/favorito.php" style="margin-top:6px">
+        <input type="hidden" name="evento_id" value="<?= (int)$ev['id'] ?>">
+        <input type="hidden" name="accion" value="quitar">
+        <input type="hidden" name="volver" value="perfil">
+        <button class="btn secondary small">Quitar de favoritos</button>
+      </form>
+    </div>
+  <?php endforeach; ?>
+  <?php if (!$favoritos) echo '<p>No has guardado eventos todavía.</p>'; ?>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: php_action/categoria_estado.php
+================================================================
+<?php
+// Activar / desactivar una categoría (borrado lógico, como la columna "active" del ejemplo del curso)
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('admin');
+
+$id = (int)($_POST['id'] ?? 0);
+$stmt = $connect->prepare("UPDATE categorias SET activa = 1 - activa WHERE id = ?");   // 1 -> 0, 0 -> 1
+$stmt->bind_param('i', $id);
+$stmt->execute();
+$stmt->close();
+$connect->close();
+
+flash('ok', 'Categoría actualizada.');
+redirigir('admin.php#categorias');
+
+
+================================================================
+ARCHIVO: php_action/categoria_guardar.php
+================================================================
+<?php
+// Agregar una categoría (CU-13, RF-33). Si ya existía desactivada, se reactiva.
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('admin');
+
+$nombre = trim($_POST['nombre'] ?? '');
+if ($nombre === '' || mb_strlen($nombre) > 60) {
+    flash('error', 'Escribe un nombre de categoría (máx. 60).');
+    redirigir('admin.php#categorias');
+}
+
+$stmt = $connect->prepare("INSERT INTO categorias (nombre) VALUES (?) ON DUPLICATE KEY UPDATE activa = 1");
+$stmt->bind_param('s', $nombre);
+$stmt->execute();
+$stmt->close();
+$connect->close();
+
+flash('ok', 'Categoría guardada. Ya aparece en los filtros.');
+redirigir('admin.php#categorias');
+
+
+================================================================
+ARCHIVO: php_action/db_connect.php
+================================================================
+<?php
+// Conexión a MySQL con MySQLi orientado a objetos (igual que EjemploBDSQL del curso)
+// En XAMPP el usuario por defecto es root sin contraseña.
+
+$localhost = "localhost";
+$username  = "root";
+$password  = "";
+$dbname    = "vive_el_casco";
+
+// Que MySQLi lance excepciones si una consulta falla (más fácil de depurar)
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
+try {
+    $connect = new mysqli($localhost, $username, $password, $dbname);
+    $connect->set_charset("utf8mb4"); // para tildes y ñ
+} catch (mysqli_sql_exception $ex) {
+    die("Error de conexión a la base de datos: " . $ex->getMessage()
+        . "<br>¿Importaste database/vive_el_casco.sql en phpMyAdmin y está encendido MySQL en XAMPP?");
+}
+
+
+================================================================
+ARCHIVO: php_action/evento_cancelar.php
+================================================================
+<?php
+// El organizador cancela su evento (CU-10, escenario 7). Deja de verse en la vista pública (RF-11).
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('organizador');
+
+$id = (int)($_POST['id'] ?? 0);
+$organizador_id = $_SESSION['usuario']['id'];
+
+// El WHERE con organizador_id asegura que solo cancele SUS eventos (RNF-11)
+$stmt = $connect->prepare("UPDATE eventos SET estado = 'cancelado'
+                           WHERE id = ? AND organizador_id = ? AND estado IN ('activo','pendiente')");
+$stmt->bind_param('ii', $id, $organizador_id);
+$stmt->execute();
+$ok = $stmt->affected_rows > 0;     // cuántas filas cambiaron
+$stmt->close();
+$connect->close();
+
+flash($ok ? 'ok' : 'error', $ok ? 'Evento cancelado.' : 'No se pudo cancelar el evento.');
+redirigir('organizador.php');
+
+
+================================================================
+ARCHIVO: php_action/evento_guardar.php
+================================================================
+<?php
+// Crea (CU-09) o actualiza (CU-10) un evento. Valida datos, sube imágenes y lo deja "pendiente".
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('organizador');
+$organizador_id = $_SESSION['usuario']['id'];
+
+// ---------- 1. Leer datos del formulario ----------
+$id           = (int)($_POST['id'] ?? 0);
+$titulo       = trim($_POST['titulo'] ?? '');
+$descripcion  = trim($_POST['descripcion'] ?? '');
+$categoria_id = (int)($_POST['categoria_id'] ?? 0);
+$lugar_id     = (int)($_POST['lugar_id'] ?? 0);
+$contacto     = trim($_POST['contacto'] ?? '');
+$fecha_inicio = $_POST['fecha_inicio'] ?? '';
+$fecha_fin    = ($_POST['fecha_fin'] ?? '') ?: $fecha_inicio;     // si no hay fin, dura un solo día
+$todo_el_dia  = isset($_POST['todo_el_dia']) ? 1 : 0;
+$hora_inicio  = $todo_el_dia ? null : (($_POST['hora_inicio'] ?? '') ?: null);
+$hora_fin     = $todo_el_dia ? null : (($_POST['hora_fin'] ?? '') ?: null);
+$precio       = (float)($_POST['precio'] ?? 0);
+$inscripcion  = isset($_POST['requiere_inscripcion']) ? 1 : 0;
+if (!$hora_inicio) $todo_el_dia = 1;                              // RF-07: sin hora = todo el día
+
+// ---------- 2. Validar en el servidor (RNF-06) ----------
+$errores = [];
+$es_fecha = fn($f) => ($d = DateTime::createFromFormat('Y-m-d', $f)) && $d->format('Y-m-d') === $f;
+
+if ($titulo === '' || mb_strlen($titulo) > 150) $errores['titulo'] = 'El título es obligatorio (máx. 150).';
+if ($descripcion === '') $errores['descripcion'] = 'La descripción es obligatoria.';
+if (!filter_var($contacto, FILTER_VALIDATE_EMAIL)) $errores['contacto'] = 'Correo de contacto no válido.';
+if (!$es_fecha($fecha_inicio)) $errores['fecha_inicio'] = 'Fecha de inicio no válida.';
+elseif (!$id && $fecha_inicio < date('Y-m-d')) $errores['fecha_inicio'] = 'La fecha no puede ser pasada.';
+elseif ($id && $fecha_fin < date('Y-m-d')) $errores['fecha_fin'] = 'El evento no puede terminar en una fecha pasada.';
+if (!$es_fecha($fecha_fin) || $fecha_fin < $fecha_inicio) $errores['fecha_fin'] = 'La fecha de fin debe ser igual o posterior al inicio.';
+if ($hora_inicio && $hora_fin && $fecha_inicio === $fecha_fin && $hora_fin <= $hora_inicio) $errores['hora_fin'] = 'La hora de fin debe ser posterior al inicio.';
+if ($precio < 0) $errores['precio'] = 'El precio no puede ser negativo.';
+
+// La categoría y el lugar deben existir en la BD (no confiar en lo que llega del formulario)
+$stmt = $connect->prepare("SELECT (SELECT COUNT(*) FROM categorias WHERE id = ? AND activa = 1), (SELECT COUNT(*) FROM lugares WHERE id = ?)");
+$stmt->bind_param('ii', $categoria_id, $lugar_id);
+$stmt->execute();
+[$cat_ok, $lug_ok] = $stmt->get_result()->fetch_row();
+$stmt->close();
+if (!$cat_ok) $errores['categoria_id'] = 'Selecciona una categoría.';
+if (!$lug_ok) $errores['lugar_id'] = 'Selecciona un lugar.';
+
+// Si edita, el evento debe ser suyo
+if ($id) {
+    $stmt = $connect->prepare("SELECT id FROM eventos WHERE id = ? AND organizador_id = ?");
+    $stmt->bind_param('ii', $id, $organizador_id);
+    $stmt->execute();
+    if ($stmt->get_result()->num_rows === 0) {
+        flash('error', 'No puedes editar ese evento.');
+        redirigir('organizador.php');
+    }
+    $stmt->close();
+}
+
+// ---------- 3. Revisar las imágenes subidas ----------
+$subidas = [];   // archivos válidos listos para mover
+if (!empty($_FILES['imagenes']['name'][0])) {
+    $tipos_ok = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+    foreach ($_FILES['imagenes']['tmp_name'] as $i => $tmp) {
+        if ($_FILES['imagenes']['error'][$i] !== UPLOAD_ERR_OK) { $errores['imagenes'] = 'No se pudo subir una imagen.'; continue; }
+        if ($_FILES['imagenes']['size'][$i] > 2 * 1024 * 1024) { $errores['imagenes'] = 'Cada imagen debe pesar máximo 2 MB.'; continue; }
+        $info = @getimagesize($tmp);                          // comprueba que de verdad sea una imagen
+        if (!$info || !isset($tipos_ok[$info['mime']])) { $errores['imagenes'] = 'Solo se permiten imágenes JPG, PNG o WEBP.'; continue; }
+        $subidas[] = ['tmp' => $tmp, 'ext' => $tipos_ok[$info['mime']]];
+    }
+}
+
+if ($errores) {
+    $_SESSION['errores'] = $errores;
+    $_SESSION['old'] = $_POST;
+    redirigir('evento_form.php' . ($id ? '?id=' . $id : ''));
+}
+
+// ---------- 4. Guardar en la BD ----------
+// Siempre vuelve a "pendiente": el admin revisa también los cambios (escenario 2 y 7)
+if ($id) {
+    $stmt = $connect->prepare("UPDATE eventos SET categoria_id=?, lugar_id=?, titulo=?, descripcion=?, fecha_inicio=?, fecha_fin=?,
+                                      hora_inicio=?, hora_fin=?, todo_el_dia=?, precio=?, requiere_inscripcion=?, contacto=?,
+                                      estado='pendiente', motivo_rechazo=NULL
+                               WHERE id=? AND organizador_id=?");
+    $stmt->bind_param('iissssssidisii', $categoria_id, $lugar_id, $titulo, $descripcion, $fecha_inicio, $fecha_fin,
+                      $hora_inicio, $hora_fin, $todo_el_dia, $precio, $inscripcion, $contacto, $id, $organizador_id);
+} else {
+    $stmt = $connect->prepare("INSERT INTO eventos (organizador_id, categoria_id, lugar_id, titulo, descripcion, fecha_inicio, fecha_fin,
+                                      hora_inicio, hora_fin, todo_el_dia, precio, requiere_inscripcion, contacto, estado)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pendiente')");
+    $stmt->bind_param('iiissssssidis', $organizador_id, $categoria_id, $lugar_id, $titulo, $descripcion, $fecha_inicio, $fecha_fin,
+                      $hora_inicio, $hora_fin, $todo_el_dia, $precio, $inscripcion, $contacto);
+}
+$stmt->execute();
+if (!$id) $id = $connect->insert_id;      // id del evento nuevo
+$stmt->close();
+
+// Quitar imágenes marcadas (solo de este evento)
+foreach ($_POST['quitar_imagen'] ?? [] as $img_id) {
+    $img_id = (int)$img_id;
+    $stmt = $connect->prepare("SELECT ruta FROM evento_imagenes WHERE id = ? AND evento_id = ?");
+    $stmt->bind_param('ii', $img_id, $id);
+    $stmt->execute();
+    $fila = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if ($fila) {
+        if (str_starts_with($fila['ruta'], 'uploads/') && is_file('../' . $fila['ruta'])) unlink('../' . $fila['ruta']);
+        $stmt = $connect->prepare("DELETE FROM evento_imagenes WHERE id = ?");
+        $stmt->bind_param('i', $img_id);
+        $stmt->execute();
+        $stmt->close();
+    }
+}
+
+// Mover las imágenes nuevas a uploads/eventos/ con un nombre único y registrarlas
+$orden = 10;
+foreach ($subidas as $s) {
+    $nombre = 'ev' . $id . '_' . bin2hex(random_bytes(6)) . '.' . $s['ext'];
+    if (move_uploaded_file($s['tmp'], '../uploads/eventos/' . $nombre)) {
+        $ruta = 'uploads/eventos/' . $nombre;
+        $stmt = $connect->prepare("INSERT INTO evento_imagenes (evento_id, ruta, orden) VALUES (?, ?, ?)");
+        $stmt->bind_param('isi', $id, $ruta, $orden);
+        $stmt->execute();
+        $stmt->close();
+        $orden++;
+    }
+}
+$connect->close();
+
+flash('ok', 'Solicitud enviada: el evento quedó Pendiente de aprobación.');
+redirigir('organizador.php');
+
+
+================================================================
+ARCHIVO: php_action/exportar_xml.php
+================================================================
+<?php
+// Genera xml/eventos.xml desde la base de datos con DOMDocument (CU-14, tema XML y PHP)
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('admin');
+
+// 1. Crear el documento y el elemento raíz <agenda>
+$dom = new DOMDocument('1.0', 'UTF-8');
+$dom->formatOutput = true;                    // con sangría, para que se lea bien
+$agenda = $dom->createElement('agenda');
+$agenda->setAttribute('sitio', 'Vive el Casco');
+$agenda->setAttribute('generado', date('Y-m-d H:i'));
+$dom->appendChild($agenda);
+
+// 2. Consultar los eventos activos
+$sql = "SELECT e.id, e.titulo, e.descripcion, e.fecha_inicio, e.fecha_fin, e.hora_inicio, e.hora_fin,
+               e.todo_el_dia, e.precio, e.contacto, c.nombre AS categoria, l.nombre AS lugar,
+               l.latitud, l.longitud, u.nombre AS organizador
+        FROM eventos e
+        JOIN categorias c ON c.id = e.categoria_id
+        JOIN lugares l    ON l.id = e.lugar_id
+        JOIN usuarios u   ON u.id = e.organizador_id
+        WHERE e.estado = 'activo' ORDER BY e.fecha_inicio";
+$result = $connect->query($sql);
+
+// 3. Un elemento <evento> por fila, con sus hijos
+while ($row = $result->fetch_assoc()) {
+    $evento = $dom->createElement('evento');
+    $evento->setAttribute('id', $row['id']);
+    $evento->setAttribute('categoria', $row['categoria']);
+
+    foreach (['titulo', 'descripcion', 'organizador', 'contacto'] as $campo) {
+        $nodo = $dom->createElement($campo);
+        $nodo->appendChild($dom->createTextNode($row[$campo]));   // createTextNode escapa & < >
+        $evento->appendChild($nodo);
+    }
+    $fecha = $dom->createElement('fecha');
+    $fecha->setAttribute('inicio', $row['fecha_inicio']);
+    $fecha->setAttribute('fin', $row['fecha_fin']);
+    $evento->appendChild($fecha);
+
+    $hora = $dom->createElement('horario', $row['todo_el_dia'] ? 'Todo el día'
+            : substr($row['hora_inicio'], 0, 5) . ($row['hora_fin'] ? ' - ' . substr($row['hora_fin'], 0, 5) : ''));
+    $evento->appendChild($hora);
+
+    $lugar = $dom->createElement('lugar');
+    $lugar->appendChild($dom->createTextNode($row['lugar']));
+    $lugar->setAttribute('lat', $row['latitud']);
+    $lugar->setAttribute('lng', $row['longitud']);
+    $evento->appendChild($lugar);
+
+    $evento->appendChild($dom->createElement('precio', $row['precio']));
+    $agenda->appendChild($evento);
+}
+$connect->close();
+
+// 4. Grabar el archivo
+$dom->save('../xml/eventos.xml');
+flash('ok', 'XML generado: xml/eventos.xml (' . $agenda->childNodes->length . ' eventos).');
+redirigir('admin.php#reportes');
+
+
+================================================================
+ARCHIVO: php_action/favorito.php
+================================================================
+<?php
+// Agregar o quitar un evento de favoritos (CU-08)
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+
+$evento_id = (int)($_POST['evento_id'] ?? 0);
+$accion = $_POST['accion'] ?? 'agregar';
+$volver = ($_POST['volver'] ?? '') === 'perfil' ? 'perfil.php' : 'evento.php?id=' . $evento_id;
+
+// Sin sesión: se recuerda el evento y se pide iniciar sesión (flujo 5.2 de la Fase 2)
+if (!usuario_actual()) {
+    $_SESSION['favorito_pendiente'] = $evento_id;
+    flash('error', 'Inicia sesión para guardar el evento.');
+    redirigir('login.php');
+}
+$usuario_id = $_SESSION['usuario']['id'];
+
+if ($accion === 'quitar') {
+    $stmt = $connect->prepare("DELETE FROM favoritos WHERE usuario_id = ? AND evento_id = ?");
+    $mensaje = 'Evento quitado de favoritos.';
+} else {
+    // Solo se pueden guardar eventos activos
+    $stmt = $connect->prepare("INSERT IGNORE INTO favoritos (usuario_id, evento_id)
+                               SELECT ?, id FROM eventos WHERE id = ? AND estado = 'activo'");
+    $mensaje = 'Evento guardado en favoritos.';
+}
+$stmt->bind_param('ii', $usuario_id, $evento_id);
+$stmt->execute();
+$stmt->close();
+$connect->close();
+
+flash('ok', $mensaje);
+redirigir($volver);
+
+
+================================================================
+ARCHIVO: php_action/idioma.php
+================================================================
+<?php
+// Guarda el idioma elegido en una cookie por 30 días (RF-36, Unidad 5: setcookie)
+require_once '../includes/auth.php';
+$lang = ($_GET['lang'] ?? 'es') === 'en' ? 'en' : 'es';
+setcookie('idioma', $lang, time() + 86400 * 30, '/');
+
+// Vuelve a la página donde estaba, solo si es de este mismo sitio
+$volver = $_SERVER['HTTP_REFERER'] ?? '';
+if ($volver && parse_url($volver, PHP_URL_HOST) === $_SERVER['HTTP_HOST']) {
+    header('Location: ' . $volver);
+    exit;
+}
+redirigir('index.php');
+
+
+================================================================
+ARCHIVO: php_action/login.php
+================================================================
+<?php
+// Procesa el login (CU-06): busca el correo, verifica el hash y crea la sesión
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+
+$correo = trim($_POST['correo'] ?? '');
+$contrasena = $_POST['contrasena'] ?? '';
+
+$stmt = $connect->prepare("SELECT id, nombre, correo, contrasena_hash, rol, estado FROM usuarios WHERE correo = ?");
+$stmt->bind_param('s', $correo);
+$stmt->execute();
+$usuario = $stmt->get_result()->fetch_assoc();
+$stmt->close();
+
+// password_verify compara lo escrito con el hash guardado (RNF-05)
+if (!$usuario || !password_verify($contrasena, $usuario['contrasena_hash'])) {
+    flash('error', 'Correo o contraseña incorrectos.');
+    redirigir('login.php');
+}
+if ($usuario['estado'] === 'pendiente') {
+    flash('error', 'Tu cuenta de organizador aún no ha sido validada por el administrador.');
+    redirigir('login.php');
+}
+if ($usuario['estado'] === 'suspendido') {
+    flash('error', 'Tu cuenta está suspendida. Contacta al administrador.');
+    redirigir('login.php');
+}
+
+// Cookie "recordar mi correo" por 30 días (httponly: JavaScript no la puede leer)
+if (!empty($_POST['recordar'])) {
+    setcookie('recordar_correo', $usuario['correo'], time() + 86400 * 30, '/', '', false, true);
+} else {
+    setcookie('recordar_correo', '', time() - 3600, '/');   // fecha pasada = se borra
+}
+
+session_regenerate_id(true);   // nuevo id de sesión al entrar (evita robo de sesión)
+$_SESSION['usuario'] = [
+    'id'     => (int)$usuario['id'],
+    'nombre' => $usuario['nombre'],
+    'correo' => $usuario['correo'],
+    'rol'    => $usuario['rol'],
+];
+
+// Si intentó guardar un favorito antes de entrar, se guarda ahora (flujo 5.2 de la Fase 2)
+if (!empty($_SESSION['favorito_pendiente'])) {
+    $ev = (int)$_SESSION['favorito_pendiente'];
+    unset($_SESSION['favorito_pendiente']);
+    $stmt = $connect->prepare("INSERT IGNORE INTO favoritos (usuario_id, evento_id) VALUES (?, ?)");
+    $stmt->bind_param('ii', $_SESSION['usuario']['id'], $ev);
+    $stmt->execute();
+    $stmt->close();
+    $connect->close();
+    flash('ok', 'Sesión iniciada. El evento quedó guardado en tus favoritos.');
+    redirigir('evento.php?id=' . $ev);
+}
+
+$connect->close();
+flash('ok', 'Bienvenido, ' . $usuario['nombre'] . '.');
+if ($usuario['rol'] === 'admin') redirigir('admin.php');
+if ($usuario['rol'] === 'organizador') redirigir('organizador.php');
+redirigir('perfil.php');
+
+
+================================================================
+ARCHIVO: php_action/logout.php
+================================================================
+<?php
+// Cerrar sesión: se vacían las variables y se destruye la sesión (Unidad 5)
+require_once '../includes/auth.php';
+$_SESSION = [];
+session_destroy();
+session_start();                         // sesión nueva solo para mostrar el mensaje
+session_regenerate_id(true);
+flash('ok', 'Sesión cerrada.');
+redirigir('index.php');
+
+
+================================================================
+ARCHIVO: php_action/lugar_guardar.php
+================================================================
+<?php
+// Agregar un lugar emblemático con coordenadas (CU-13, RF-34)
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('admin');
+
+$nombre = trim($_POST['nombre'] ?? '');
+$direccion = trim($_POST['direccion'] ?? '');
+$lat = filter_var($_POST['latitud'] ?? '', FILTER_VALIDATE_FLOAT);
+$lng = filter_var($_POST['longitud'] ?? '', FILTER_VALIDATE_FLOAT);
+
+// Validación: el punto debe quedar en la zona del Casco Antiguo (rango aproximado)
+if ($nombre === '' || $lat === false || $lng === false || $lat < 8.94 || $lat > 8.96 || $lng < -79.545 || $lng > -79.525) {
+    flash('error', 'Revisa el nombre y que las coordenadas estén dentro del Casco Antiguo.');
+    redirigir('admin.php#lugares');
+}
+
+try {
+    $stmt = $connect->prepare("INSERT INTO lugares (nombre, direccion, latitud, longitud) VALUES (?, ?, ?, ?)");
+    $stmt->bind_param('ssdd', $nombre, $direccion, $lat, $lng);
+    $stmt->execute();
+    $stmt->close();
+    flash('ok', 'Lugar agregado.');
+} catch (mysqli_sql_exception $ex) {
+    flash('error', $ex->getCode() == 1062 ? 'Ya existe un lugar con ese nombre.' : 'No se pudo guardar el lugar.');
+}
+$connect->close();
+redirigir('admin.php#lugares');
+
+
+================================================================
+ARCHIVO: php_action/moderar.php
+================================================================
+<?php
+// El administrador aprueba, rechaza o despublica un evento (CU-11, RF-32)
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('admin');
+
+$id = (int)($_POST['id'] ?? 0);
+$accion = $_POST['accion'] ?? '';
+$motivo = trim($_POST['motivo'] ?? '');
+
+// Cada acción solo es válida desde un estado concreto
+$reglas = [
+    'aprobar'     => ['desde' => 'pendiente', 'hacia' => 'activo',    'motivo' => null,                                 'msg' => 'Evento aprobado y publicado.'],
+    'rechazar'    => ['desde' => 'pendiente', 'hacia' => 'rechazado', 'motivo' => $motivo ?: 'No cumple las normas de publicación.', 'msg' => 'Evento rechazado.'],
+    'despublicar' => ['desde' => 'activo',    'hacia' => 'rechazado', 'motivo' => 'Despublicado por el administrador.', 'msg' => 'Evento despublicado.'],
+];
+if (!isset($reglas[$accion])) redirigir('admin.php');
+$r = $reglas[$accion];
+
+$stmt = $connect->prepare("UPDATE eventos SET estado = ?, motivo_rechazo = ? WHERE id = ? AND estado = ?");
+$stmt->bind_param('ssis', $r['hacia'], $r['motivo'], $id, $r['desde']);
+$stmt->execute();
+$ok = $stmt->affected_rows > 0;
+$stmt->close();
+$connect->close();
+
+flash($ok ? 'ok' : 'error', $ok ? $r['msg'] : 'El evento ya no está en un estado que permita esa acción.');
+redirigir('admin.php');
+
+
+================================================================
+ARCHIVO: php_action/perfil_guardar.php
+================================================================
+<?php
+// Guarda los datos del perfil (CU-07, RF-02). Solo modifica el perfil del usuario en sesión.
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_login();
+
+$nombre = trim($_POST['nombre'] ?? '');
+$telefono = trim($_POST['telefono'] ?? '');
+$descripcion = trim($_POST['descripcion'] ?? '');
+
+if ($nombre === '' || mb_strlen($nombre) > 100 || mb_strlen($telefono) > 30 || mb_strlen($descripcion) > 500) {
+    flash('error', 'Revisa los datos: el nombre es obligatorio y hay límites de longitud.');
+    redirigir('perfil.php');
+}
+
+$id = $_SESSION['usuario']['id'];
+$stmt = $connect->prepare("UPDATE usuarios SET nombre = ?, telefono = ?, descripcion = ? WHERE id = ?");
+$stmt->bind_param('sssi', $nombre, $telefono, $descripcion, $id);
+$stmt->execute();
+$stmt->close();
+$connect->close();
+
+$_SESSION['usuario']['nombre'] = $nombre;   // se actualiza también en la sesión
+flash('ok', 'Perfil actualizado.');
+redirigir('perfil.php');
+
+
+================================================================
+ARCHIVO: php_action/registro.php
+================================================================
+<?php
+// Procesa el registro (CU-05): valida, guarda la contraseña con hash e inicia sesión
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+
+$nombre = trim($_POST['nombre'] ?? '');
+$correo = trim($_POST['correo'] ?? '');
+$contrasena = $_POST['contrasena'] ?? '';
+$rol = ($_POST['rol'] ?? '') === 'organizador' ? 'organizador' : 'usuario';  // nadie se registra como admin
+
+// Validación en el servidor (RNF-06): aunque el HTML tenga "required", se vuelve a revisar aquí
+$errores = [];
+if ($nombre === '' || mb_strlen($nombre) > 100) $errores['nombre'] = 'Escribe tu nombre (máx. 100 caracteres).';
+if (!filter_var($correo, FILTER_VALIDATE_EMAIL)) $errores['correo'] = 'Correo no válido.';
+if (strlen($contrasena) < 6) $errores['contrasena'] = 'La contraseña debe tener al menos 6 caracteres.';
+
+if (!$errores) {
+    $stmt = $connect->prepare("SELECT id FROM usuarios WHERE correo = ?");
+    $stmt->bind_param('s', $correo);
+    $stmt->execute();
+    if ($stmt->get_result()->num_rows > 0) $errores['correo'] = 'Este correo ya está registrado.';
+    $stmt->close();
+}
+
+if ($errores) {
+    $_SESSION['errores'] = $errores;
+    $_SESSION['old'] = ['nombre' => $nombre, 'correo' => $correo, 'rol' => $rol];
+    redirigir('registro.php');
+}
+
+// Organizador queda pendiente hasta que el admin lo valide (Fase 1, tipos de usuario)
+$estado = $rol === 'organizador' ? 'pendiente' : 'activo';
+$hash = password_hash($contrasena, PASSWORD_DEFAULT);
+
+$stmt = $connect->prepare("INSERT INTO usuarios (nombre, correo, contrasena_hash, rol, estado) VALUES (?, ?, ?, ?, ?)");
+$stmt->bind_param('sssss', $nombre, $correo, $hash, $rol, $estado);
+$stmt->execute();
+$nuevo_id = $connect->insert_id;     // id del usuario recién creado
+$stmt->close();
+$connect->close();
+
+if ($estado === 'pendiente') {
+    flash('ok', 'Cuenta de organizador creada. Podrás entrar cuando el administrador la valide.');
+    redirigir('login.php');
+}
+
+session_regenerate_id(true);
+$_SESSION['usuario'] = ['id' => $nuevo_id, 'nombre' => $nombre, 'correo' => $correo, 'rol' => $rol];
+flash('ok', 'Cuenta creada. ¡Bienvenido!');
+redirigir('perfil.php');
+
+
+================================================================
+ARCHIVO: php_action/usuario_actualizar.php
+================================================================
+<?php
+// Cambiar rol o estado de un usuario: validar organizador, suspender, reactivar (CU-12, RF-01)
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('admin');
+
+$id = (int)($_POST['id'] ?? 0);
+$rol = $_POST['rol'] ?? '';
+$estado = $_POST['estado'] ?? '';
+
+if (!in_array($rol, ['usuario', 'organizador', 'admin'], true) || !in_array($estado, ['activo', 'pendiente', 'suspendido'], true)) {
+    flash('error', 'Datos no válidos.');
+    redirigir('admin.php#usuarios');
+}
+if ($id === $_SESSION['usuario']['id']) {           // evita que el admin se quite su propio acceso
+    flash('error', 'No puedes cambiar tu propia cuenta.');
+    redirigir('admin.php#usuarios');
+}
+
+$stmt = $connect->prepare("UPDATE usuarios SET rol = ?, estado = ? WHERE id = ?");
+$stmt->bind_param('ssi', $rol, $estado, $id);
+$stmt->execute();
+$stmt->close();
+$connect->close();
+
+flash('ok', 'Usuario actualizado.');
+redirigir('admin.php#usuarios');
+
+
+================================================================
+ARCHIVO: php_action/usuario_crear.php
+================================================================
+<?php
+// El administrador crea una cuenta, p. ej. un comercio como organizador ya validado (CU-12, escenario 6)
+require_once '../includes/auth.php';
+require_once 'db_connect.php';
+requiere_post();
+requiere_rol('admin');
+
+$nombre = trim($_POST['nombre'] ?? '');
+$correo = trim($_POST['correo'] ?? '');
+$contrasena = $_POST['contrasena'] ?? '';
+$rol = ($_POST['rol'] ?? '') === 'usuario' ? 'usuario' : 'organizador';
+
+if ($nombre === '' || !filter_var($correo, FILTER_VALIDATE_EMAIL) || strlen($contrasena) < 6) {
+    flash('error', 'Completa nombre, un correo válido y una contraseña de al menos 6 caracteres.');
+    redirigir('admin.php#usuarios');
+}
+
+$hash = password_hash($contrasena, PASSWORD_DEFAULT);
+try {
+    $stmt = $connect->prepare("INSERT INTO usuarios (nombre, correo, contrasena_hash, rol, estado) VALUES (?, ?, ?, ?, 'activo')");
+    $stmt->bind_param('ssss', $nombre, $correo, $hash, $rol);
+    $stmt->execute();
+    $stmt->close();
+    flash('ok', 'Cuenta creada. Comparte la contraseña temporal con el usuario.');
+} catch (mysqli_sql_exception $ex) {
+    // 1062 = valor duplicado (el correo es UNIQUE)
+    flash('error', $ex->getCode() == 1062 ? 'Ese correo ya está registrado.' : 'No se pudo crear la cuenta.');
+}
+$connect->close();
+redirigir('admin.php#usuarios');
+
+
+================================================================
+ARCHIVO: recuperar.php
+================================================================
+<?php
+// Recuperar contraseña (RF-03). En XAMPP local no hay servidor de correo configurado,
+// por eso esta versión solo informa el procedimiento (alcance documentado).
+require_once 'includes/inicio.php';
+$titulo_pagina = 'Recuperar contraseña';
+require 'includes/header.php';
+?>
+<div class="auth panel">
+  <h2>Recuperar contraseña</h2>
+  <div class="notice">En esta versión local no se envían correos. Escribe al administrador
+    (admin@demo.test) para que restablezca tu acceso.</div>
+  <div class="actions"><a href="login.php">Volver a iniciar sesión</a></div>
+</div>
+<?php require 'includes/footer.php'; ?>
+
+
+================================================================
+ARCHIVO: registro.php
+================================================================
+<?php
+// Registro de cuenta (CU-05). Los datos se procesan en php_action/registro.php
+require_once 'includes/inicio.php';
+if (usuario_actual()) redirigir('perfil.php');
+
+$old = $_SESSION['old'] ?? [];          // datos que el usuario ya había escrito
+$err = $_SESSION['errores'] ?? [];      // errores de validación por campo
+unset($_SESSION['old'], $_SESSION['errores']);
+
+$titulo_pagina = 'Crear cuenta';
+require 'includes/header.php';
+?>
+<div class="auth panel">
+  <h2>Crear cuenta</h2>
+  <form method="post" action="php_action/registro.php">
+    <label class="field">Nombre completo o del comercio
+      <input name="nombre" required maxlength="100" value="<?= e($old['nombre'] ?? '') ?>">
+      <span class="err"><?= e($err['nombre'] ?? '') ?></span>
+    </label>
+    <label class="field">Correo electrónico
+      <input name="correo" type="email" required value="<?= e($old['correo'] ?? '') ?>">
+      <span class="err"><?= e($err['correo'] ?? '') ?></span>
+    </label>
+    <label class="field">Contraseña (mínimo 6 caracteres)
+      <input name="contrasena" type="password" required minlength="6">
+      <span class="err"><?= e($err['contrasena'] ?? '') ?></span>
+    </label>
+    <label class="field">Tipo de cuenta
+      <select name="rol">
+        <option value="usuario">Visitante registrado</option>
+        <option value="organizador" <?= ($old['rol'] ?? '') === 'organizador' ? 'selected' : '' ?>>Organizador (requiere validación del administrador)</option>
+      </select>
+    </label>
+    <button class="btn">Registrarme</button>
+  </form>
+  <div class="actions"><a href="login.php">Ya tengo cuenta</a></div>
+</div>
+<?php require 'includes/footer.php'; ?>
